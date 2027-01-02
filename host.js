@@ -19,7 +19,7 @@ function findRoom(mode,code){
 const teamCount=(r,t)=>[...r.players.values()].filter(p=>p.team===t).length;
 function revive(r){
   r.seed=Math.random()*1e9|0;const before=[...r.players.values()].filter(p=>r.mode!=='br'&&p.alive).map(p=>[p,{guns:p.guns,armor:p.armor,helmet:p.helmet,walls:p.walls,meds:p.meds}]);r.taken=new Set();r.walls=new Map();r.cars=new Map();r.t0=Date.now();
-  for(const p of r.players.values())Object.assign(p,{revivido:false,alive:true,hp:shared.MAXHP,armor:0,helmet:false,guns:['pistola'],walls:10,nades:5,meds:r.mode==='br'?2:1,healAt:0,last:0,s:null});
+  for(const p of r.players.values())Object.assign(p,{revivido:false,alive:true,hp:shared.MAXHP,armor:0,helmet:false,guns:['pistola'],walls:10,nades:5,meds:r.mode==='br'?2:1,healAt:0,last:0,s:null,ac:null});
   for(const[p,kept]of before)Object.assign(p,kept,{walls:Math.max(10,kept.walls)}); // los que sobrevivieron conservan su equipo
 }
 function start(r){
@@ -35,12 +35,30 @@ function startRound(r){
   all(r,{t:'round',seed:r.seed,round:r.round,score:r.score,ids});
   for(const p of r.players.values())gear(p);
 }
+// anti-trampas: solo junta alertas para el panel, no banea a nadie
+const alertas=new Map();
+function marcar(p,tipo){if(p.bot||!p.uid)return;let a=alertas.get(p.uid);if(!a)alertas.set(p.uid,a={uid:p.uid,flags:{},t:{}});const t=Date.now();a.name=p.name;if(t-(a.t[tipo]||0)<5000)return;a.t[tipo]=t;a.flags[tipo]=(a.flags[tipo]||0)+1}
+function moverse(r,p,s,now){
+  const c=p.ac;if(!c||now-c.t>3){p.ac={t:now,x:s[0],y:s[1],z:s[2],rapido:0,alto:0};return}
+  const dt=now-c.t;if(dt<1)return;
+  const auto=[...(r.cars?.values()||[])].includes(p.id),cae=s[5]===5,v=Math.hypot(s[0]-c.x,s[2]-c.z)/dt;p.vel=Math.round(v);
+  const gracia=Date.now()-r.t0<4000;
+  c.rapido=!gracia&&v>(auto||cae?40:15)?c.rapido+1:0;if(c.rapido>=3)marcar(p,'Va demasiado rápido');
+  c.alto=!gracia&&(cae?s[1]>c.y+4:s[1]>(r.mode==='br'?35:14))?c.alto+1:0;if(c.alto>=3)marcar(p,'Vuela');
+  Object.assign(c,{t:now,x:s[0],y:s[1],z:s[2]});
+}
+function punteria(p,v,m,st,now){
+  if(now-(p.desde||0)>5){p.desde=now;p.rafaga={}}
+  const n=p.rafaga[m.w]=(p.rafaga[m.w]||0)+1;if(n>5/st.rate*1.3+3)marcar(p,'Dispara más rápido que el arma');
+  if(Number(m.d)>st.dmg*st.pellets*2.3)marcar(p,'Daño imposible');
+  if(p.s&&v.s&&Math.hypot(p.s[0]-v.s[0],p.s[2]-v.s[2])>st.range*1.15+10)marcar(p,'Pega desde demasiado lejos');
+}
 function soltarAuto(r,p){for(const[i,id]of r.cars||[])if(id===p.id){r.cars.delete(i);all(r,{t:'car',i,by:0})}}
 function kill(r,v,by,info={}){
   soltarAuto(r,v);
   // 1v20: pasados los primeros segundos, la primera caída devuelve al jugador al cielo
   if(r.mode==='br'&&!v.revivido&&Date.now()-r.t0>=shared.VIDA_DESDE*1000){
-    Object.assign(v,{revivido:true,hp:shared.MAXHP,armor:100,helmet:true,s:null,healAt:0});if(by&&by!==v)by.kills++;
+    Object.assign(v,{revivido:true,hp:shared.MAXHP,armor:100,helmet:true,s:null,ac:null,healAt:0});if(by&&by!==v)by.kills++;
     all(r,{t:'down',id:v.id,by:by?by.id:0,name:v.name,killer:by?by.name:'La zona',kills:by?by.kills:0});return;
   }
   v.alive=false;v.hp=0;if(by&&by!==v){by.kills++;if(r.mode!=='br'){by.gold+=shared.GOLD.kill;gear(by)}}
@@ -67,7 +85,7 @@ function onMessage(p,m){
   if(m.t==='spec'){const z=people.get(m.uid)?.room;send(p.ws,{t:'specData',list:z?[...z.players.values()].map(x=>({uid:x.uid,name:x.name,team:x.team,hp:x.hp,alive:x.alive,x:x.s?.[0],z:x.s?.[2]})):[]});return}
   if(m.t==='join'){
     if(p.room||!shared)return;
-    const mode=m.mode==='br'?'br':Object.hasOwn(shared.MODES,m.mode)?m.mode:'1v1';
+    const mode='br'; // un solo modo, para no repartir el servidor
     p.skin=Object.hasOwn(items.SKINS,m.skin)?m.skin:'zeta';p.wall=Object.hasOwn(items.WALLS,m.wall)?m.wall:'pmagma';p.loadout={};
     for(const[slot,id]of Object.entries(m.loadout||{}))if(Object.hasOwn(items.GUNS,id)&&items.GUNS[id].slot===slot&&items.GUNS[id].p)p.loadout[slot]=id;
     for(const[k,id]of Object.entries(m.loadout||{}))if(Object.hasOwn(items.WSKINS,id)&&k==='skin_'+items.WSKINS[id].model)p.loadout[k]=id;
@@ -83,7 +101,7 @@ function onMessage(p,m){
   if(m.t==='team'){if(r.phase==='lobby'&&r.mode!=='br'&&teamCount(r,1-p.team)<shared.MODES[r.mode].team)p.team=1-p.team;return}
   if(r.phase!=='game'||!p.alive)return;
   const now=Date.now()/1000,frozen=r.mode!=='br'&&Date.now()-r.t0<shared.FREEZE*1000-200;
-  if(m.t==='s'){if(Array.isArray(m.s)&&m.s.length===8&&m.s.every(Number.isFinite))p.s=m.s}
+  if(m.t==='s'){if(Array.isArray(m.s)&&m.s.length===8&&m.s.every(Number.isFinite)){p.s=m.s;moverse(r,p,m.s,now)}}
   else if(m.t==='buy'){
     if(r.mode==='br'||Date.now()-r.t0>shared.FREEZE*1000+3000)return;
     const s={gold:p.gold,guns:[...p.guns],armor:p.armor,helmet:p.helmet,meds:p.meds,walls:p.walls};if(shared.buy(s,m.item)){Object.assign(p,s);gear(p)}
@@ -113,7 +131,8 @@ function onMessage(p,m){
     // control básico anti-trampas: cadencia y daño máximo por arma
     let lo=p.loadout;
     if(r.mode!=='br'){const id=p.guns.find(g=>shared.slotOf(g)===w);if(!id)return;if(items.GUNS[id]?.gold)lo={...lo,[w]:id}}
-    const st=items.statOf(shared.WEAPONS,lo,w);if(now-p.last<st.rate*.8)return;p.last=now;
+    const st=items.statOf(shared.WEAPONS,lo,w);punteria(p,v,m,st,now);if(now-p.last<st.rate*.8)return;p.last=now;
+    p.hits=(p.hits||0)+1;if(m.head)p.head=(p.head||0)+1;if(p.hits>=15&&p.head/p.hits>.75)marcar(p,'Casi todo a la cabeza');
     const d=Math.min(Math.max(Number(m.d)||0,0),st.dmg*st.pellets*1.8)*(m.head&&v.helmet?.72:1),a=Math.min(v.armor,d*.6);v.armor-=a;v.hp-=d-a;
     send(v.ws,{t:'hp',hp:v.hp,armor:v.armor,from:p.id});
     if(v.hp<=0){kill(r,v,p,{head:!!m.head,w});check(r)}
@@ -183,7 +202,8 @@ return{
   send:(uid,m)=>deliver(uid,JSON.stringify(m)),
   stats(){let players=0;for(const r of rooms)players+=humans(r).length;return{rooms:rooms.size,players}},
   info(){const r=[...rooms][0];if(!r)return null;const n=shared.MODES[r.mode].team;return{phase:r.phase,players:[...r.players.values()].map(p=>p.uid),free:[n-teamCount(r,0),n-teamCount(r,1)]}},
-  room(uid){const r=people.get(uid)?.room;return r?[...r.players.values()].map(p=>({uid:p.uid,name:p.name,team:p.team,hp:p.hp,alive:p.alive,x:p.s?.[0],z:p.s?.[2]})):[]},
+  room(uid){const r=people.get(uid)?.room;return r?[...r.players.values()].map(p=>({uid:p.uid,name:p.name,team:p.team,hp:p.hp,alive:p.alive,x:p.s?.[0],y:p.s?.[1],z:p.s?.[2],yaw:p.s?.[3],vel:p.vel,kills:p.kills,hits:p.hits,head:p.head})):[]},
+  sospechosos(){return[...alertas.values()].map(({uid,name,flags})=>({uid,name,flags}))},
   stop(){timers.forEach(clearInterval);for(const r of rooms)clearTimeout(r.timer);rooms.clear()}
 };
 }

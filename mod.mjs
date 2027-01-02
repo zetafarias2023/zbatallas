@@ -10,7 +10,7 @@ export const banned=uid=>{const b=S.bans[uid];return !!b&&(!b.until||b.until>Dat
 export function createMod(host,kick){
   const users=new Map(),mails=new Map(),send=(ws,m)=>ws.readyState===1&&ws.send(JSON.stringify(m));
   const me=u=>send(u.ws,{t:'me',rank:rank(u.email),notice:S.notice,banned:banned(u.uid)});
-  const panel=u=>rank(u.email)&&send(u.ws,{t:'panel',reports:S.reports,bans:S.bans,roles:S.roles,online:[...users.values()].map(x=>({uid:x.uid,name:x.name}))});
+  const panel=u=>rank(u.email)&&send(u.ws,{t:'panel',reports:S.reports,bans:S.bans,roles:S.roles,online:[...users.values()].map(x=>({uid:x.uid,name:x.name,juega:host.room(x.uid).length?1:0})),sospechosos:host.sospechosos()});
   setInterval(()=>{for(const u of users.values())if(u.watch&&rank(u.email))send(u.ws,{t:'view',uid:u.watch,list:host.room(u.watch)})},200);
   return function add(ws,pay){
     const u={ws,uid:pay.sub,email:pay.email_verified?String(pay.email).toLowerCase():'',name:pay.name||'Jugador',last:0};
