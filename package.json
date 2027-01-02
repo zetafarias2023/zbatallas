@@ -1,0 +1,9 @@
+{
+  "name": "z-batallas-servidor",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node server.mjs" },
+  "engines": { "node": ">=20" },
+  "dependencies": { "ws": "^8.18.0", "jose": "^5.9.6" }
+}
